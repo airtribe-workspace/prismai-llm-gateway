@@ -1,0 +1,33 @@
+services:
+  postgres:
+    image: postgres:16
+    container_name: prismai-postgres
+    environment:
+      POSTGRES_DB: prism
+      POSTGRES_USER: prism
+      POSTGRES_PASSWORD: prism
+    ports: ["5432:5432"]
+    volumes: ["prism-postgres:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U prism -d prism"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+    container_name: prismai-redis
+    ports: ["6379:6379"]
+  alpha:
+    image: python:3.12-slim
+    working_dir: /app
+    volumes: ["./scripts:/app"]
+    command: ["python","mock_provider.py","--port","9001","--name","alpha"]
+    ports: ["9001:9001"]
+  beta:
+    image: python:3.12-slim
+    working_dir: /app
+    volumes: ["./scripts:/app"]
+    command: ["python","mock_provider.py","--port","9002","--name","beta"]
+    ports: ["9002:9002"]
+volumes:
+  prism-postgres:

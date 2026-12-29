@@ -1,0 +1,45 @@
+{
+  "_comment": "Provider registry and ordered alias fallback chains from Airtribe starter pack.",
+  "providers": [
+    {
+      "name": "alpha",
+      "base_url": "http://localhost:9001/v1",
+      "api_key": "mock-key-alpha"
+    },
+    {
+      "name": "beta",
+      "base_url": "http://localhost:9002/v1",
+      "api_key": "mock-key-beta"
+    }
+  ],
+  "model_aliases": {
+    "fast": {
+      "primary": "alpha-small",
+      "fallbacks": [
+        "beta-small"
+      ]
+    },
+    "smart": {
+      "primary": "alpha-large",
+      "fallbacks": [
+        "beta-large"
+      ]
+    },
+    "auto": {
+      "route_by_difficulty": {
+        "simple": "fast",
+        "complex": "smart"
+      }
+    }
+  },
+  "retry": {
+    "max_attempts": 3,
+    "initial_backoff_ms": 200,
+    "backoff_multiplier": 2
+  },
+  "degradation": {
+    "error_rate_threshold": 0.5,
+    "window_seconds": 60,
+    "p95_latency_ms": 5000
+  }
+}
