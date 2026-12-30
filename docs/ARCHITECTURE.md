@@ -2,28 +2,44 @@
 
 ## Request path
 
-1. Caller sends an OpenAI-compatible chat completion request and a virtual key.
-2. Authentication resolves the tenant. The gateway checks alias allowlist, request rate and current monthly spend.
-3. `auto` requests use `PromptClassifier`; explicit aliases bypass classification.
-4. `SemanticCacheService` searches entries scoped by both virtual key and alias.
-5. On miss, `ChatGatewayService` resolves the ordered model chain and calls the `ProviderAdapter`.
-6. Provider usage drives cost calculation. Monthly usage and a request log are persisted.
-7. Response includes Prism headers; the console reads usage, logs and cache statistics.
+1. `CorrelationIdFilter` assigns a correlation ID, which is also stored as the request ID in `request_logs`.
+2. `AuthenticationService` resolves the tenant from the virtual key.
+3. `ChatGatewayService` checks the alias allowlist, resolves a route, applies the request rate limit and checks monthly spend.
+4. `RoutingService` maps an alias to an ordered model chain. The `auto` alias is resolved through `PromptClassifier`.
+5. `SemanticCacheService` looks for a similar earlier prompt from the same tenant and tier.
+6. On a miss, `ProviderFailoverExecutor` calls each model in the chain with retries and exponential backoff.
+7. Provider-reported tokens drive the cost. Usage and the request log are persisted, and gateway headers are returned.
 
-## Component boundaries
+Streaming requests follow steps 1 to 4, then relay provider events to the client as they arrive. They do not use the cache or fallback.
 
-- `ProviderAdapter`: isolates OpenAI-compatible upstream providers.
-- `GatewayConfig`: loads provider registry, aliases, fallbacks and pricing.
-- `PromptClassifier`: replaceable routing decision component.
-- `SemanticCacheService`: replaceable matching component. Current substitute uses normalized token overlap.
-- `RateLimitService`: Redis Lua script for atomic fixed-window RPM admission.
-- `UsageService`: persists monthly token and cost aggregates.
-- `RequestLog`: one trace record per data-plane request.
+## Components
+
+| Component                  | Responsibility                                                     |
+|----------------------------|--------------------------------------------------------------------|
+| `GatewayCatalog`           | Loads and validates providers, aliases, retry settings and pricing |
+| `RoutingService`           | Alias and difficulty routing                                       |
+| `PromptClassifier`         | Keyword-based difficulty decision                                  |
+| `RateLimitService`         | Atomic fixed-window request limit in Redis                         |
+| `UsageService`             | Budget check and monthly aggregates                                |
+| `SemanticCacheService`     | Tenant-scoped response cache based on token overlap                |
+| `ProviderAdapter`          | Boundary to OpenAI-compatible providers                            |
+| `ProviderFailoverExecutor` | Retry and ordered fallback                                         |
+| `ChatStreamWriter`         | Server-sent event relay and stream accounting                      |
+| `AdminTokenInterceptor`    | Protects `/admin/**`                                               |
 
 ## Data stores
 
-PostgreSQL stores tenant keys, request logs, monthly aggregates and cached responses. Redis stores the atomic per-minute request counters. Docker Compose starts all infrastructure and two mock providers.
+| Store      | Contents                                                                                                 |
+|------------|----------------------------------------------------------------------------------------------------------|
+| PostgreSQL | `virtual_keys`, `virtual_key_allowed_models`, `monthly_usage`, `request_logs`, `semantic_cache_entries`   |
+| Redis      | Per-minute request counters, `prism:rpm:<key>:<minute>`                                                  |
 
-## Concurrency policy
+The schema is defined in `src/main/resources/schema.sql`. Hibernate only validates it.
 
-RPM admission is atomic at Redis level. Monthly usage is aggregated in PostgreSQL. The current sample does a budget pre-check followed by post-call accounting; simultaneous requests can race at the budget boundary. This is a known gap and must be addressed with a database-backed reservation/settlement ledger before claiming strict budget admission under concurrency.
+## Concurrency and failure behaviour
+
+- Rate-limit admission is a single Redis script, so concurrent requests cannot exceed the limit within a window.
+- Monthly usage is updated with an atomic SQL increment, so concurrent updates are not lost.
+- The budget check runs before the provider call and accounting runs after it. Simultaneous requests can therefore overshoot a budget.
+- Client errors from a provider are not retried on the same model, except 408 and 429.
+- When PostgreSQL or Redis is unavailable, requests are refused with `503`.

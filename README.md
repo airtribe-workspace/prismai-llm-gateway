@@ -1,112 +1,195 @@
-# PrismAI – Intelligent LLM Gateway
+# PrismAI — Intelligent LLM Gateway
 
-A Java 21 / Spring Boot implementation of Prism capstone: an OpenAI-compatible, multi-tenant LLM gateway with alias routing, semantic response caching, provider adapters, streaming, usage metering and an operations console.
+PrismAI is a multi-tenant gateway in front of OpenAI-compatible LLM providers. It provides virtual keys, alias and difficulty-based routing, response caching, provider failover, streaming, rate limits, monthly budgets, usage metering and an operations console.
 
-> **Important implementation note:** This repository is a functional capstone starter, not a certified production gateway. Read `docs/IMPLEMENTATION_STATUS.md` before relying on features such as distributed budget reservations, streaming failover, token-per-minute enforcement, and semantic similarity quality. The included scripts should be run against the completed environment and the verification report updated with real output.
+## Technology
 
-## Stack
-
-- Java 21, Spring Boot 3.4, Spring MVC + WebClient
-- PostgreSQL for virtual keys, request logs, monthly usage and cache entries
-- Redis atomic `INCR`/`EXPIRE` limiter for requests per minute
-- Two OpenAI-compatible Python mock providers
-- Static HTML operations console
+- Java 21, Spring Boot 3.5, Gradle
+- PostgreSQL 16 for tenants, usage, request logs and cached responses
+- Redis 7 for atomic rate limiting
+- Static HTML/JavaScript operations console served by the application
 
 ## Quick start
 
-Prerequisites: Java 21, Maven 3.9+, Docker Compose, Python 3.9+.
+### Requirements
+
+- JDK 21
+- Docker Compose, or PostgreSQL 16 and Redis 7 instances
+- Python 3.9+ for the provider simulators and verification scripts
+- Gradle is provided by the included wrapper
+
+### Run with Docker Compose
 
 ```bash
-docker compose up -d postgres redis alpha beta
-mvn spring-boot:run
+docker compose up --build
 ```
 
-Gateway: `http://localhost:8080`  
-Ops console: open `frontend/index.html` in a browser.  
-Health: `http://localhost:8080/actuator/health`
+Open http://127.0.0.1:8080 and sign in with the admin token `prism-admin-token`.
 
-The app loads `data/model_pricing.json`, `data/seed_keys.json`, and `data/gateway_config.sample.json` at startup. Original keys and aliases are preserved.
+### Run with Gradle
 
-## keys
+1. Create the database as a PostgreSQL administrator:
 
-| Team | Virtual key | Allowed aliases | RPM | Monthly budget |
-|---|---|---|---:|---:|
-| search | `prism-sk-search-1a2b3c` | fast | 60 | $50 |
-| research | `prism-sk-research-4d5e6f` | fast, smart, auto | 300 | $500 |
-| free-tier | `prism-sk-free-7g8h9i` | fast | 10 | $5 |
-| budget-demo | `prism-sk-budget-demo-0j1k2l` | fast | 60 | $0.00001 |
+   ```bash
+   psql -h 127.0.0.1 -U postgres -f docs/database-setup.sql
+   ```
 
-## Chat API
+2. Start Redis on port 6379 and the two provider simulators:
+
+   ```bash
+   docker compose up -d alpha beta
+   ```
+
+3. Start the gateway from the project root:
+
+   ```bash
+   ./gradlew bootRun
+   ```
+
+The application creates its tables from `schema.sql` at startup. Where database changes are applied manually, run `src/main/resources/schema.sql` as the `prism` user and set `DB_INIT_MODE=never`.
+
+## Credentials
+
+| Purpose             | Value                                    |
+|---------------------|------------------------------------------|
+| Database URL        | `jdbc:postgresql://127.0.0.1:5432/prism` |
+| Database name       | `prism`                                  |
+| Database user       | `prism`                                  |
+| Database password   | `prism`                                  |
+| Console / admin API | `prism-admin-token`                      |
+
+These are initial values. Change them in any shared environment: copy `.env.example` to `.env` for Docker Compose, or set the environment variables below. PostgreSQL applies the user and password only when its volume is first created.
+
+### Virtual keys
+
+Created at startup from `data/seed_keys.json` when they do not exist.
+
+| Team          | Virtual key                  | Aliases           | Requests/min | Monthly budget |
+|---------------|------------------------------|-------------------|-------------:|---------------:|
+| search        | `prism-sk-search-1a2b3c`     | fast              |           60 |            $50 |
+| research      | `prism-sk-research-4d5e6f`   | fast, smart, auto |          300 |           $500 |
+| free-tier     | `prism-sk-free-7g8h9i`       | fast              |           10 |             $5 |
+| budget-capped | `prism-sk-budget-0j1k2l`     | fast              |           60 |       $0.00001 |
+
+## Configuration
+
+Settings live in `src/main/resources/application.properties`, can be overridden with environment variables, and are validated at startup.
+
+| Variable              | Default                                  | Purpose                                       |
+|-----------------------|------------------------------------------|-----------------------------------------------|
+| `DB_URL`              | `jdbc:postgresql://127.0.0.1:5432/prism` | JDBC URL                                      |
+| `DB_USERNAME`         | `prism`                                  | Database user                                 |
+| `DB_PASSWORD`         | `prism`                                  | Database password                             |
+| `DB_INIT_MODE`        | `always`                                 | `never` skips `schema.sql` at startup         |
+| `REDIS_HOST`          | `127.0.0.1`                              | Redis host                                    |
+| `REDIS_PORT`          | `6379`                                   | Redis port                                    |
+| `REDIS_PASSWORD`      | empty                                    | Redis password                                |
+| `PRISM_ADMIN_TOKEN`   | `prism-admin-token`                      | Token for the console and admin API           |
+| `PROVIDER_TIMEOUT_MS` | `5000`                                   | Provider timeout per attempt                  |
+| `ALPHA_BASE_URL`      | `http://127.0.0.1:9001/v1`               | Alpha provider endpoint                       |
+| `ALPHA_API_KEY`       | `provider-key-alpha`                     | Alpha provider key                            |
+| `BETA_BASE_URL`       | `http://127.0.0.1:9002/v1`               | Beta provider endpoint                        |
+| `BETA_API_KEY`        | `provider-key-beta`                      | Beta provider key                             |
+| `PRISM_CONFIG_FILE`   | `data/gateway_config.json`               | Providers, aliases, fallbacks, retry settings |
+| `PRISM_PRICING_FILE`  | `data/model_pricing.json`                | Model prices per million tokens               |
+| `PRISM_SEED_FILE`     | `data/seed_keys.json`                    | Virtual keys created at startup               |
+| `PRISM_SEED_ENABLED`  | `true`                                   | `false` disables virtual key creation         |
+
+## API
+
+### Chat completions
 
 `POST /v1/chat/completions`
 
 ```bash
-curl -i http://localhost:8080/v1/chat/completions \
+curl -i http://127.0.0.1:8080/v1/chat/completions \
   -H 'Authorization: Bearer prism-sk-search-1a2b3c' \
   -H 'Content-Type: application/json' \
   -d '{"model":"fast","messages":[{"role":"user","content":"What is a message queue?"}]}'
 ```
 
-Required response headers:
-- `x-prism-provider`
-- `x-prism-cache` (`hit` or `miss`)
-- `x-prism-fallback` (`true` or `false`)
-- `x-prism-cost-usd` on non-streaming responses
+| Response header    | Meaning                                    |
+|--------------------|--------------------------------------------|
+| `x-prism-provider` | Provider and model, or `cache`             |
+| `x-prism-cache`    | `hit` or `miss`                            |
+| `x-prism-fallback` | `true` when a fallback model answered      |
+| `x-prism-cost-usd` | Request cost; not sent on streams          |
+| `X-Correlation-Id` | Request ID in the logs and `request_logs`  |
 
-Streaming request: add `"stream": true`; response uses Server-Sent Events and ends with `data: [DONE]`.
+Add `"stream": true` to receive server-sent events ending with `data: [DONE]`.
 
-## Admin APIs
+### Administration
 
-All admin endpoints require `X-Prism-Admin-Token: prism-admin-demo` (override with `PRISM_ADMIN_TOKEN`).
+All endpoints require `X-Prism-Admin-Token`.
 
-- `GET /admin/usage?key=<virtual-key>`
-- `GET /admin/logs?key=<optional-key>&limit=50`
-- `GET /admin/cache/stats`
+| Method | Endpoint                         | Purpose                       |
+|--------|----------------------------------|-------------------------------|
+| GET    | `/admin/usage?key={virtual-key}` | Current month usage and spend |
+| GET    | `/admin/logs?key={key}&limit=50` | Recent requests, at most 100  |
+| GET    | `/admin/cache/stats`             | Cache hits, misses, hit rate  |
 
-## Provider failure injection
+Health probes are available without a token at `/actuator/health/liveness` and `/actuator/health/readiness`.
 
-```bash
-curl -X POST http://localhost:9001/admin/config -H 'Content-Type: application/json' -d '{"mode":"down"}'
-# restore
-curl -X POST http://localhost:9001/admin/config -H 'Content-Type: application/json' -d '{"mode":"ok","fail_rate":0,"latency_ms":0}'
-```
+### Errors
 
-The configured fallback chain is alpha → beta for each tier.
+Errors use the OpenAI structure: `{"error":{"message","type","code"}}`.
 
-## Verification commands
+| Status | Codes                                    |
+|--------|------------------------------------------|
+| 400    | `invalid_request_error`                  |
+| 401    | `authentication_error`                   |
+| 403    | `model_not_allowed`                      |
+| 404    | `not_found_error`                        |
+| 429    | `rate_limit_exceeded`, `budget_exceeded` |
+| 502    | `upstream_error`                         |
+| 503    | `service_unavailable`                    |
 
-```bash
-python3 scripts/routing_eval.py
-python3 scripts/smoke_test.py --url http://localhost:8080 --key prism-sk-search-1a2b3c --model fast
-python3 scripts/load_test.py --url http://localhost:8080 --key prism-sk-free-7g8h9i --model fast --requests 30 --concurrency 10 --rpm-limit 10
-mvn test
-```
-
-Do not report passing results until these commands have been executed successfully. Record actual output in `docs/VERIFICATION_REPORT_TEMPLATE.md`.
-
-## Project layout
+## Architecture
 
 ```text
-src/main/java/com/prismai/gateway/
-  api/          REST controllers, DTOs and error mapping
-  config/       external configuration and seed loading
-  domain/       JPA entities
-  provider/     provider adapter abstraction and OpenAI-compatible adapter
-  repository/   persistence repositories
-  service/      auth, routing, rate limiting, cache, cost and usage services
-data/           canonical pricing, keys, gateway config and routing eval data
-scripts/        mock provider, smoke test, load test and routing evaluator
-frontend/       lightweight ops console
-docs/           architecture, implementation status and verification notes
+Client / operations console
+   |
+web         filters, admin token check, controllers, SSE writer, error handling
+   |
+service     authentication, routing, rate limits, budgets, cache, cost
+   |-- provider      failover executor --> OpenAI-compatible adapter --> alpha, beta
+   |
+repository  JPA repositories
+   |
+PostgreSQL, Redis
 ```
 
-## Security notes
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the request path and concurrency behaviour.
 
-- Client calls authenticate with virtual keys; provider keys remain in server-side config.
-- Do not commit real provider credentials. Use environment variables or a secret manager for real deployments.
-- Admin endpoints use a separate demo token; replace it and add network-level protection before deployment.
-- Prompt/response payloads are not persisted in request logs. Cache responses are persisted, so apply retention and encryption policies in production.
+## Tests and verification
 
-## License / attribution
+```bash
+./gradlew test
+```
 
-Prepared as an independent implementation for the Prism capstone.
+Tests use H2 in PostgreSQL compatibility mode, stub HTTP providers and a substituted rate limiter; they need no external services. They include the routing cases in `data/routing_eval.jsonl`.
+
+Against a running gateway:
+
+```bash
+python3 scripts/smoke_test.py
+python3 scripts/load_test.py
+```
+
+Simulate a provider outage and recovery:
+
+```bash
+curl -X POST http://127.0.0.1:9001/admin/config -H 'Content-Type: application/json' -d '{"mode":"down"}'
+curl -X POST http://127.0.0.1:9001/admin/config -H 'Content-Type: application/json' -d '{"mode":"ok"}'
+```
+
+Record release results in [docs/VERIFICATION_REPORT.md](docs/VERIFICATION_REPORT.md).
+
+## Known limitations
+
+- Simultaneous requests can overshoot a monthly budget, because cost is recorded after the provider responds.
+- `tokens_per_minute` and the `degradation` settings are stored but not enforced.
+- Streams use the primary model only, and interrupted streams are logged but not billed.
+- Cache matching is based on shared words, not embeddings. It ignores word order, temperature and token limits, entries do not expire, and only single-message requests are cached.
+- Cache statistics are per instance and reset on restart.
+- Virtual keys are stored unhashed, and administration uses one shared token. Use OIDC, key hashing, TLS and a secret manager before production exposure.

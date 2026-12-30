@@ -1,0 +1,2 @@
+CREATE ROLE prism LOGIN PASSWORD 'prism';
+CREATE DATABASE prism OWNER prism;

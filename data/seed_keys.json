@@ -1,5 +1,4 @@
 {
-  "_comment": "Original Airtribe seed keys preserved for demo compatibility.",
   "tenants": [
     {
       "team": "search",
@@ -51,8 +50,8 @@
       }
     },
     {
-      "team": "budget-demo",
-      "virtual_key": "prism-sk-budget-demo-0j1k2l",
+      "team": "budget-capped",
+      "virtual_key": "prism-sk-budget-0j1k2l",
       "monthly_budget_usd": 1e-05,
       "rate_limit": {
         "requests_per_minute": 60,

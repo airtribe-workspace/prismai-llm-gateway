@@ -1,32 +1,44 @@
 package com.prismai.gateway.service;
 
 import org.springframework.stereotype.Component;
-import java.util.Locale;
-import java.util.Set;
 
-/**
- * Deterministic, explainable heuristic classifier. It deliberately uses task
- * semantics (proof, architecture, trade-off, algorithm, diagnosis), not prompt
- * length alone. Replaceable by an ML classifier without changing gateway flow.
- */
+import java.util.List;
+import java.util.Locale;
+
 @Component
 public class PromptClassifier {
-    private static final Set<String> HARD = Set.of(
-            "prove","proof","derive","estimate","architecture","design","trade-off","tradeoff",
-            "compare","recommend","distributed","consistency","algorithm","complexity",
-            "debug","diagnose","migration","rollback","reasoning","anomaly","quorum"
-    );
-    public Decision classify(String prompt){
-        String p=prompt.toLowerCase(Locale.ROOT);
-        for(String signal:HARD) if(p.contains(signal))
-            return new Decision("smart","complex reasoning signal: '"+signal+"'");
-        if(p.contains("why can") || p.contains("how would you") || p.contains("in order of likelihood"))
-            return new Decision("smart","multi-step reasoning or diagnosis phrasing");
-        if(p.contains("extract") || p.contains("translate") || p.contains("rewrite")
-                || p.contains("capital of") || p.contains("convert") || p.contains("what does")
-                || p.contains("who is on call") || p.contains("timestamp of the first error"))
-            return new Decision("fast","lookup, extraction, transformation, or simple explanation");
-        return new Decision("fast","no high-complexity reasoning signals detected");
+    private static final List<String> REASONING_SIGNALS = List.of(
+            "prove", "proof", "derive", "estimate", "architecture", "design", "trade-off", "tradeoff",
+            "compare", "recommend", "distributed", "consistency", "algorithm", "complexity",
+            "debug", "diagnose", "migration", "rollback", "reasoning", "anomaly", "quorum");
+    private static final List<String> DIAGNOSIS_PHRASES = List.of("why can", "how would you", "in order of likelihood");
+    private static final List<String> LOOKUP_SIGNALS = List.of(
+            "extract", "translate", "rewrite", "capital of", "convert", "what does",
+            "who is on call", "timestamp of the first error");
+
+    public Decision classify(String prompt) {
+        String text = prompt.toLowerCase(Locale.ROOT);
+        for (String signal : REASONING_SIGNALS) {
+            if (text.contains(signal)) {
+                return new Decision(Difficulty.COMPLEX, "complex reasoning signal: " + signal);
+            }
+        }
+        if (DIAGNOSIS_PHRASES.stream().anyMatch(text::contains)) {
+            return new Decision(Difficulty.COMPLEX, "multi-step reasoning or diagnosis phrasing");
+        }
+        if (LOOKUP_SIGNALS.stream().anyMatch(text::contains)) {
+            return new Decision(Difficulty.SIMPLE, "lookup, extraction or transformation");
+        }
+        return new Decision(Difficulty.SIMPLE, "no high-complexity reasoning signals detected");
     }
-    public record Decision(String tier,String reason){}
+
+    public enum Difficulty {
+        SIMPLE, COMPLEX;
+
+        public String key() {
+            return name().toLowerCase(Locale.ROOT);
+        }
+    }
+
+    public record Decision(Difficulty difficulty, String reason) {}
 }

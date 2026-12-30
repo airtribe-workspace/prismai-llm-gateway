@@ -1,3 +1,6 @@
+.gradle/
+build/
+out/
 target/
 .idea/
 .vscode/
@@ -6,6 +9,5 @@ target/
 .env.*
 !.env.example
 __pycache__/
-.pytest_cache/
 *.pyc
 .DS_Store

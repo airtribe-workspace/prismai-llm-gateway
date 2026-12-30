@@ -1,56 +1,112 @@
 package com.prismai.gateway.service;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.prismai.gateway.domain.CacheEntry;
 import com.prismai.gateway.domain.TenantKey;
 import com.prismai.gateway.repository.CacheEntryRepository;
+import com.prismai.gateway.web.dto.CacheStats;
+import com.prismai.gateway.web.dto.ChatCompletionRequest;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
+
 import java.text.Normalizer;
-import java.util.*;
+import java.time.Clock;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.regex.Pattern;
 
-/**
- * Tenant-scoped semantic cache using normalized token-set cosine/Jaccard-like
- * similarity. This dependency-free substitute is intentionally documented;
- * production deployments should replace it with embedding vectors.
- */
 @Service
 public class SemanticCacheService {
-    private final CacheEntryRepository repository;
+    private static final Logger log = LoggerFactory.getLogger(SemanticCacheService.class);
+    private static final Pattern SEPARATORS = Pattern.compile("[^\\p{L}\\p{N}@._]+");
+    private static final Set<String> STOP_WORDS = Set.of("the", "a", "an", "is", "are", "to", "of", "on", "in", "for",
+            "how", "what", "do", "i", "my", "can", "if", "me");
+
+    private final CacheEntryRepository entries;
     private final ObjectMapper mapper;
-    private long hits,misses;
-    private static final Pattern NON_WORD=Pattern.compile("[^a-z0-9@._]+");
-    private static final Set<String> STOP=Set.of("the","a","an","is","are","to","of","on","in","for","how","what","do","i","my","can","if","me");
-    public SemanticCacheService(CacheEntryRepository repository,ObjectMapper mapper){this.repository=repository;this.mapper=mapper;}
-    public Optional<String> find(TenantKey tenant,String alias,String prompt){
-        if(!tenant.isCacheEnabled()) return Optional.empty();
-        Set<String> query=tokens(prompt);
-        for(CacheEntry entry:repository.findByVirtualKeyAndModelAlias(tenant.getVirtualKey(),alias)){
-            double score=similarity(query,tokens(entry.getNormalizedPrompt()));
-            if(score>=tenant.getSimilarityThreshold()){
-                entry.incrementHit(); repository.save(entry); hits++;
-                return Optional.of(entry.getResponseJson());
+    private final Clock clock;
+    private final LongAdder hits = new LongAdder();
+    private final LongAdder misses = new LongAdder();
+
+    public SemanticCacheService(CacheEntryRepository entries, ObjectMapper mapper, Clock clock) {
+        this.entries = entries;
+        this.mapper = mapper;
+        this.clock = clock;
+    }
+
+    public Optional<JsonNode> find(TenantKey tenant, String tier, ChatCompletionRequest request) {
+        if (!isCacheable(tenant, request)) {
+            return Optional.empty();
+        }
+        Set<String> query = tokens(request.lastUserPrompt());
+        for (CacheEntry entry : entries.findByVirtualKeyAndModelAlias(tenant.getVirtualKey(), tier)) {
+            if (similarity(query, tokens(entry.getNormalizedPrompt())) >= tenant.getSimilarityThreshold()) {
+                JsonNode response = parse(entry);
+                entries.incrementHits(entry.getId());
+                hits.increment();
+                return Optional.of(response);
             }
         }
-        misses++; return Optional.empty();
+        misses.increment();
+        return Optional.empty();
     }
-    public void store(TenantKey tenant,String alias,String prompt,Object response){
-        if(!tenant.isCacheEnabled()) return;
-        try { repository.save(new CacheEntry(tenant.getVirtualKey(),alias,normalize(prompt),mapper.writeValueAsString(response))); }
-        catch(Exception e){ throw new IllegalStateException("Unable to serialize cache response",e); }
+
+    public void store(TenantKey tenant, String tier, ChatCompletionRequest request, JsonNode response) {
+        if (!isCacheable(tenant, request)) {
+            return;
+        }
+        String prompt = String.join(" ", tokens(request.lastUserPrompt()));
+        if (prompt.isEmpty() || prompt.length() > CacheEntry.MAX_PROMPT_LENGTH) {
+            return;
+        }
+        try {
+            entries.save(new CacheEntry(tenant.getVirtualKey(), tier, prompt, response.toString(), clock.instant()));
+        } catch (DataAccessException ex) {
+            log.warn("Response could not be cached", ex);
+        }
     }
-    private String normalize(String s){return String.join(" ",tokens(s));}
-    private Set<String> tokens(String s){
-        String clean=Normalizer.normalize(s.toLowerCase(Locale.ROOT),Normalizer.Form.NFKC);
-        Set<String> result=new HashSet<>();
-        for(String token:NON_WORD.split(clean)) if(token.length()>1&&!STOP.contains(token)) result.add(token);
-        return result;
+
+    public CacheStats stats() {
+        return CacheStats.of(hits.sum(), misses.sum());
     }
-    private double similarity(Set<String>a,Set<String>b){
-        if(a.isEmpty()||b.isEmpty()) return 0;
-        Set<String> intersection=new HashSet<>(a);intersection.retainAll(b);
-        Set<String> union=new HashSet<>(a);union.addAll(b);
-        return (double)intersection.size()/union.size();
+
+    private boolean isCacheable(TenantKey tenant, ChatCompletionRequest request) {
+        return tenant.isCacheEnabled() && request.messages().size() == 1;
     }
-    public Map<String,Object> stats(){long total=hits+misses;return Map.of("hits",hits,"misses",misses,"hit_rate",total==0?0.0:(double)hits/total);}
+
+    private JsonNode parse(CacheEntry entry) {
+        try {
+            return mapper.readTree(entry.getResponseJson());
+        } catch (JsonProcessingException ex) {
+            throw new IllegalStateException("Cache entry " + entry.getId() + " is not valid JSON", ex);
+        }
+    }
+
+    private Set<String> tokens(String text) {
+        String normalized = Normalizer.normalize(text.toLowerCase(Locale.ROOT), Normalizer.Form.NFKC);
+        Set<String> tokens = new LinkedHashSet<>();
+        for (String token : SEPARATORS.split(normalized)) {
+            if (!token.isEmpty() && !STOP_WORDS.contains(token)) {
+                tokens.add(token);
+            }
+        }
+        return tokens;
+    }
+
+    private double similarity(Set<String> left, Set<String> right) {
+        if (left.isEmpty() || right.isEmpty()) {
+            return 0;
+        }
+        Set<String> intersection = new HashSet<>(left);
+        intersection.retainAll(right);
+        return (double) intersection.size() / (left.size() + right.size() - intersection.size());
+    }
 }

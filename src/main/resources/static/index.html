@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PrismAI | Gateway Operations</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<section id="login" class="login" hidden>
+  <form id="login-form" class="card login-card">
+    <div class="brand"><span class="logo">P</span>PrismAI Gateway</div>
+    <h1>Sign in to Gateway Operations</h1>
+    <label for="token">Admin token</label>
+    <input id="token" type="password" autocomplete="off" required>
+    <p id="login-error" class="error" role="alert"></p>
+    <button type="submit">Sign in</button>
+  </form>
+</section>
+
+<div id="app" class="app" hidden>
+  <aside class="sidebar">
+    <div class="brand"><span class="logo">P</span>PrismAI Gateway</div>
+    <nav aria-label="Main">
+      <button data-view="requests" class="nav active">Requests</button>
+      <button data-view="usage" class="nav">Tenant usage</button>
+      <button data-view="cache" class="nav">Response cache</button>
+    </nav>
+    <button id="logout" class="nav">Sign out</button>
+  </aside>
+
+  <main>
+    <p id="message" class="message" role="alert" hidden></p>
+
+    <section id="view-requests">
+      <header class="page-header"><h1>Requests</h1><p>The 100 most recent requests, newest first.</p></header>
+      <form id="requests-form" class="toolbar">
+        <label>Virtual key (optional)<input id="requests-key" autocomplete="off"></label>
+        <button type="submit">Refresh</button>
+      </form>
+      <div class="card scroll">
+        <table>
+          <thead><tr><th>Time</th><th>Virtual key</th><th>Alias</th><th>Resolved model</th><th>Status</th><th>Tokens</th><th>Cost (USD)</th><th>Latency</th><th>Fallback</th></tr></thead>
+          <tbody id="request-rows"></tbody>
+        </table>
+        <p id="requests-empty" class="muted" hidden>No requests found.</p>
+      </div>
+    </section>
+
+    <section id="view-usage" hidden>
+      <header class="page-header"><h1>Tenant usage</h1><p>Requests, tokens and spend for the current calendar month (UTC).</p></header>
+      <form id="usage-form" class="toolbar">
+        <label>Virtual key<input id="usage-key" autocomplete="off" required></label>
+        <button type="submit">Load usage</button>
+      </form>
+      <div id="usage-metrics" class="metrics"></div>
+    </section>
+
+    <section id="view-cache" hidden>
+      <header class="page-header"><h1>Response cache</h1><p>Lookups since this gateway instance started.</p></header>
+      <div id="cache-metrics" class="metrics"></div>
+    </section>
+  </main>
+</div>
+<script src="app.js"></script>
+</body>
+</html>
